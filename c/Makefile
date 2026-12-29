@@ -4762,7 +4762,7 @@ install: ministral$(EXE) colibri-tui$(EXE) colibri$(EXE) glm53$(EXE) inkling$(EX
 		launch.py launch_models.py screens.py connect.py commands.py monitor.py speedtest.py $(DESTDIR)$(LIBEXECDIR)/
 	$(INSTALL) -m 644 tools/*.py tools/iq3xxs_grid.json $(DESTDIR)$(LIBEXECDIR)/tools/
 	$(INSTALL) -d $(DESTDIR)$(LIBEXECDIR)/ui
-	$(INSTALL) -m 644 ../ui/*.py ../ui/index.html $(DESTDIR)$(LIBEXECDIR)/ui/
+	$(INSTALL) -m 644 ../ui/*.py ../ui/index.html ../ui/folder.js $(DESTDIR)$(LIBEXECDIR)/ui/
 
 uninstall:
 	rm -f $(DESTDIR)$(BINDIR)/coli

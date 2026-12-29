@@ -4306,6 +4306,7 @@ def serve_model_id(a):
 
 def cmd_serve(a):
     need_model(a.model)
+    remember_launch(a)
     console_quickedit_off()
     family=resolve_model(a.model).descriptor
     arch=family.id
@@ -4677,6 +4678,61 @@ def cmd_stop(a):
     except OSError: pass
     print(f"  {C.grn}✓ stopped{C.r} — RAM released")
 
+def agent_home(a):
+    """Folders in the chat page are on unless --no-folders: without --folder-dir, any folder inside
+    the home folder. The UI serves it only when it listens on this machine alone."""
+    if getattr(a, "no_agent", False):
+        a.ask_dir = []
+    elif not getattr(a, "ask_dir", None) and getattr(a, "host", None) in ("127.0.0.1", "localhost", "::1"):
+        a.ask_dir = [os.path.expanduser("~")]
+
+def last_launch_path():
+    from setup_flow import setup_home
+    return os.path.join(setup_home(), "last-model.json")
+
+def remember_launch(a):
+    """The model, GPU and context of this start, so that the next `coli web` needs no options."""
+    if not getattr(a, "model", None) or not os.path.isdir(a.model):
+        return
+    keep = {"model": os.path.abspath(a.model), "gpu": a.gpu, "ctx": a.ctx}
+    try:
+        os.makedirs(os.path.dirname(last_launch_path()), exist_ok=True)
+        with open(last_launch_path(), "w", encoding="utf-8") as f:
+            json.dump(keep, f)
+    except OSError:
+        pass
+
+def fill_launch(a):
+    """`coli web` with no --model: the one used last, else the one `coli setup` chose, else the
+    only one in ~/colibri-models. --gpu and --ctx come back with the model they were used with."""
+    from setup_flow import default_models_root, load_config
+    try:
+        with open(last_launch_path(), encoding="utf-8") as f:
+            last = dict(json.load(f))
+    except (OSError, ValueError, TypeError):
+        last = {}
+    if not a.model:
+        found = [p for p in (last.get("model"), (load_config() or {}).get("model_dir"))
+                 if isinstance(p, str) and os.path.isdir(p)]
+        if not found:
+            root = default_models_root()
+            try:
+                found = [p for p in (os.path.join(root, n) for n in sorted(os.listdir(root)))
+                         if os.path.isfile(os.path.join(p, "config.json"))]
+            except OSError:
+                found = []
+            if len(found) > 1:
+                sys.exit("several models: name one once with --model, and it is remembered:\n  " + "\n  ".join(found))
+        if not found:
+            return                                  # need_model says what is missing
+        a.model = found[0]
+        print(f"  model: {a.model}", flush=True)
+    if isinstance(last.get("model"), str) and os.path.abspath(a.model) == last["model"]:
+        if a.gpu is None:
+            a.gpu = last.get("gpu")
+        if not a.ctx:
+            a.ctx = last.get("ctx") or 0
+
 def ui_server():
     """ui/server.py: next to coli (a release archive), one level up (a source checkout) or in libexec"""
     cands = [os.path.join(HERE, "ui", "server.py"),
@@ -4710,6 +4766,9 @@ def cmd_ui(a):
     if a.models_backend: cmd += ["--models-backend", a.models_backend]
     for d in a.models_dir or []: cmd += ["--models-dir", d]
     if a.searx: cmd += ["--searx", a.searx]
+    agent_home(a)
+    for d in getattr(a, "ask_dir", None) or []: cmd += ["--folder-dir", d]
+    if getattr(a, "ask_dir", None): cmd += ["--ask-coli", os.path.abspath(__file__)]
     try:
         sys.exit(subprocess.call(cmd))
     except KeyboardInterrupt:
@@ -4718,7 +4777,9 @@ def cmd_ui(a):
 def cmd_web(a):
     """serve, and the chat UI (ui/server.py) in front of it: the browser opens on the UI once
     the engine answers. The UI is what `coli ui` serves, with the gateway as its backend."""
+    fill_launch(a)
     need_model(a.model)
+    remember_launch(a)
     # A wildcard bind is not an address to connect to (Windows refuses 0.0.0.0).
     shown = "127.0.0.1" if a.host in ("0.0.0.0", "") else a.host
     api = f"http://{shown}:{a.port}/"
@@ -4743,7 +4804,11 @@ def cmd_web(a):
         ui_env = None
         if ui_key and os.environ.get("COLI_API_KEY") != ui_key:
             ui_env = dict(os.environ, COLI_API_KEY=ui_key)
-        ui = subprocess.Popen([sys.executable, server, "--host", a.host, "--port", str(ui_port), "--backend", api.rstrip("/"),
+        agent_home(a)
+        pages = [x for d in getattr(a, "ask_dir", None) or [] for x in ("--folder-dir", d)]   # folders in the chat page
+        if pages:
+            pages += ["--ask-coli", os.path.abspath(__file__)]
+        ui = subprocess.Popen([sys.executable, server, *pages, "--host", a.host, "--port", str(ui_port), "--backend", api.rstrip("/"),
                                "--exit-with-parent", str(os.getpid())], stdin=subprocess.DEVNULL, env=ui_env)
     if ui is not None and not getattr(a, "no_browser", False):
         import threading, urllib.request, webbrowser
@@ -5381,6 +5446,8 @@ def _build_parser():
                      help="port of the server to stop (default 8000, or the one `coli setup` configured)")
     pst.add_argument("--dry-run",action="store_true")
     pw=sub.add_parser("web", parents=[common], help="serve + the chat UI in front of it, opened in a browser")
+    pw.add_argument("--no-folders",dest="no_agent",action="store_true",help="the chat page changes no files and runs nothing")
+    pw.add_argument("--folder-dir",dest="ask_dir",action="append",default=[],metavar="DIR",help="the chat page may work in folders under DIR (default: your home folder)")
     pw.add_argument("--ui-port", type=int, default=None,
                     help="the chat UI's port (default: the API's --port + 790, 8790 for 8000)")
     for arg,kw in (("--host",dict(default="127.0.0.1")),("--port",dict(type=int,default=8000)),
@@ -5399,6 +5466,8 @@ def _build_parser():
     pw.add_argument("--no-ui",action="store_true",
                     help="the API alone, without the chat UI (the desktop app shows its own)")
     pui=sub.add_parser("ui",help="the chat UI (ui/server.py) against a running coli serve")
+    pui.add_argument("--no-folders",dest="no_agent",action="store_true",help="the chat page changes no files and runs nothing")
+    pui.add_argument("--folder-dir",dest="ask_dir",action="append",default=[],metavar="DIR",help="the chat page may work in folders under DIR (default: your home folder)")
     pui.add_argument("--host",default="127.0.0.1"); pui.add_argument("--port",type=int,default=8790)
     pui.add_argument("--backend",default=os.environ.get("COLIBRI_BACKEND","http://127.0.0.1:8000"),
                      help="the gateway's address (coli serve's default)")
