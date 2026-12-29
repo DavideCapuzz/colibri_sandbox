@@ -620,6 +620,22 @@ class AskTest(unittest.TestCase):
         text = "".join(f"--- page {n} ---\n" + "word " * 500 + "\n" for n in range(1, 4))
         self.assertEqual([p for p, _ in ask.ask_index.split(text, True)], ["page 1", "page 2", "page 3"])
 
+    def test_the_web_page_chooses_only_allowed_folders(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ui"))
+        import ask_bridge
+        (self.root / "work" / "deep").mkdir(parents=True)
+        (self.root / ".ssh").mkdir()
+        with mock.patch.dict(os.environ, {"HOME": str(self.root), "USERPROFILE": str(self.root)}):
+            bridge = ask_bridge.Bridge("coli", [str(self.root)], "http://127.0.0.1:1/v1")
+            listed = bridge.handle("browse", {"folder": 0})[1]
+            self.assertIn("work", listed["dirs"])
+            self.assertNotIn(".ssh", listed["dirs"])
+            self.assertFalse(listed["usable"])
+            self.assertTrue(bridge.handle("browse", {"folder": 0, "sub": "work/deep"})[1]["usable"])
+            for request in ({"folder": 0}, {"folder": 0, "sub": ".ssh"}, {"folder": 0, "sub": ".."},
+                            {"folder": 0, "sub": "/etc"}, {"folder": 5}):
+                self.assertEqual(bridge.handle("new", request)[0], 400, request)
+
     def test_pages_are_styled_however_they_are_written(self):
         engine, agent = self.agent([], Recorder())
         for name, content in (("a.html", "<h1>Title</h1><p>text</p>"), ("b.html", "# Title\n\ntext"),
@@ -689,6 +705,28 @@ class AskTest(unittest.TestCase):
         self.assertEqual(agent.passages("hello there"), "")
         with mock.patch.dict(os.environ, {"COLI_ASK_PASSAGES": "0"}):
             self.assertEqual(agent.passages("what is the pressure limit?"), "")
+
+    def test_an_indexing_session_outlives_its_page(self):
+        sys.path.insert(0, str(Path(ask.__file__).resolve().parents[1] / "ui"))
+        import ask_bridge
+        fake = self.root / "fake.py"
+        fake.write_text("import sys\nfor line in sys.stdin:\n    pass\n", encoding="utf-8")
+        (self.root / "sub").mkdir()
+        bridge = ask_bridge.Bridge(str(fake), [str(self.root)], "http://127.0.0.1:1/v1")
+        with mock.patch.object(ask_bridge.shutil, "which", lambda name: None):
+            key = bridge.handle("new", {"sub": "sub"})[1]["id"]
+            session = bridge.sessions[key]
+            self.addCleanup(session.close)
+            bridge.handle("send", {"id": key, "message": {"type": "user", "text": "/index"}})
+            bridge.handle("close", {"id": key})
+            self.assertEqual(bridge.handle("new", {"sub": "sub"})[1]["id"], key)
+            other = bridge.handle("new", {"sub": "sub"})[1]["id"]
+            self.assertNotEqual(other, key)
+            self.addCleanup(bridge.sessions[other].close)
+            session.add({"type": "done"})
+            self.assertFalse(session.indexing())
+            bridge.handle("close", {"id": key})
+            self.assertNotIn(key, bridge.sessions)
 
     def test_research_recalls_file_summaries_then_parts(self):
         (self.root / "sub").mkdir()

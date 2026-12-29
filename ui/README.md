@@ -35,6 +35,18 @@ A reverse proxy on the same machine shows a loopback peer, so a request carrying
 `--proxied-as-local` (or `COLI_UI_PROXIED_AS_LOCAL=1`) treats such requests as local, only if everyone
 who can reach the proxy may use the key.
 
+## Working on a folder
+
+With `coli web`, the chat page has a Folder button (also in the + menu). Choose a folder and
+the same chat box works in it, as `coli chat --dir` does in a terminal: it reads, searches and
+edits files and runs commands, asking first. `!command` runs one of yours; `/index`,
+`/research`, `/find` and `/undo` work too. "Close folder" returns to your chats. A folder's
+messages are not saved with them.
+
+You can choose any folder inside your home folder (never all of it, no hidden folders), or
+under `--folder-dir DIR`; `--no-folders` turns this off. It answers only this machine
+(`--allow-remote-ui` does not change that).
+
 ## What it does
 
 - **Chat**: streaming, the reasoning in its own block (open or closed while it streams, the

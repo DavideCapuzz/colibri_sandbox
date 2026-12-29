@@ -208,7 +208,7 @@ A stopped summary carries on where it was.
 
 ### Modes
 
-`--mode` (or the Mode menu in VS Code and on the Agent page) is `all`, `code`, `html` (read
+`--mode` (or the Mode menu in VS Code and in the web page) is `all`, `code`, `html` (read
 sources and write pages) or `read` (nothing changes). Fewer tools leave more context and fewer
 wrong choices. `COLIBRI.md` in the folder is told to the model as the project's rules;
 `colibri-template.html`, with `{{title}}` and `{{content}}`, is the design of created pages.
@@ -257,3 +257,7 @@ A file in the project folder is never read.
 only tools named in the server's `"allow": [...]` list run. Modes other than `all`
 have no MCP.
 
+### In the web page
+
+`coli web` starts the model and the page. Press the Folder button, choose a folder, and use
+the chat box as usual. See [ui/README.md](../ui/README.md#working-on-a-folder).

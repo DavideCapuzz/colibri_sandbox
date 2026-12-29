@@ -24,7 +24,7 @@ import argparse, hmac, ipaddress, json, os, secrets, sys, threading, time, urlli
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import agents, docs, responses_shim, web   # noqa: E402
+import agents, ask_bridge, docs, responses_shim, web   # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROXIED = ("/v1/", "/health", "/profile", "/experts", "/power")
@@ -261,14 +261,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def _static(self):
         path = urllib.parse.urlparse(self.path).path
-        name = "index.html" if path in ("/", "/index.html") else None
+        name = {"/": "index.html", "/index.html": "index.html", "/folder.js": "folder.js"}.get(path)
         if name is None:
             self.send_error(404)
             return
         with open(os.path.join(HERE, name), "rb") as f:
             body = f.read()
         self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Type", ("text/javascript" if name.endswith(".js") else "text/html") + "; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self._session_cookie()
@@ -475,6 +475,36 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:   # noqa: BLE001 - a file it cannot read, said to the page
             return self._json(400, {"error": str(e) or type(e).__name__})
 
+    ask = None               # ask_bridge.Bridge, only when folders are on
+
+    def _ask(self, path):
+        """Folders in the chat page (folder.js). Its sessions edit files and run commands: this machine only, whatever
+        --allow-remote-ui says, with the page's own header and the token /ask/open gives the page on this machine."""
+        if self.ask is None:
+            return self.send_error(404)
+        if self.command == "GET" and path == "/ask/open":     # the chat page's Folder button
+            if (self.allow_remote or not self._peer_local() or not self._local_ok(False)
+                    or self.headers.get("X-Colibri-UI") != "1"):
+                return self._json(403, {"error": "only from colibri's page on this machine"})
+            return self._json(200, {"token": self.ask.token})
+        given = (self.headers.get("X-Ask-Token") or "").encode("utf-8", "replace")
+        if (self.command != "POST" or not self._peer_local() or not self._local_ok(True)
+                or self.headers.get("X-Colibri-UI") != "1"
+                or not hmac.compare_digest(given, self.ask.token.encode())):
+            self.close_connection = True
+            return self._json(403, {"error": "not allowed: only colibri's page on this machine"})
+        n = int(self.headers.get("Content-Length") or 0)
+        if not 0 <= n <= 1_000_000:
+            self.close_connection = True
+            return self._json(413, {"error": "too large"})
+        try:
+            request = json.loads(self.rfile.read(n) or b"{}")
+            assert isinstance(request, dict)
+        except (ValueError, AssertionError):
+            return self._json(400, {"error": "bad request"})
+        code, answer = self.ask.handle(path[len("/ask/"):], request)
+        return self._json(code, answer)
+
     def _route(self):
         path = urllib.parse.urlparse(self.path).path
         if (path.startswith(PROXIED) or path == "/v1/responses") and not self._api_host_ok():
@@ -488,6 +518,8 @@ class Handler(BaseHTTPRequestHandler):
             self._bench()
         elif path.startswith("/web/") and self.command == "GET":
             self._web(path)
+        elif path.startswith("/ask/"):
+            self._ask(path)
         elif path == "/v1/responses" and self.command == "POST":
             responses_shim.serve(self, self.backend, auth=self._session_auth_header())   # Codex: the Responses API over colibri's chat API
         elif path == "/agents" or path.startswith("/agents/"):
@@ -602,6 +634,10 @@ def main():
                     help="where models are, for the Models page (default: colibri's own folder)")
     ap.add_argument("--searx", default=os.environ.get("COLIBRI_SEARX", ""),
                     help="a SearXNG instance for web search (default: DuckDuckGo's HTML results)")
+    ap.add_argument("--folder-dir", dest="ask_dir", action="append", default=[], metavar="DIR",
+                    help="let the chat page work in folders under DIR: it reads and changes files and runs "
+                         "commands there (repeatable)")
+    ap.add_argument("--ask-coli", default="", help="the coli script folder sessions run")
     ap.add_argument("--allowed-host", action="append",
                     default=[h.strip() for h in os.environ.get("COLI_ALLOWED_HOSTS", "").split(",") if h.strip()],
                     help="a Host name the gateway's API paths accept besides loopback, for a UI reached through a "
@@ -683,6 +719,18 @@ def main():
     srv = UIServer((a.host, a.port), Handler)
     srv.daemon_threads = True
     print("colibri UI: http://%s:%d  (the gateway: %s)" % (a.host, a.port, a.backend), flush=True)
+    if a.ask_dir:
+        missing = [d for d in a.ask_dir if not os.path.isdir(os.path.expanduser(d))]
+        here = os.path.dirname(HERE)
+        coli = a.ask_coli or next((c for c in (os.path.join(here, "c", "coli"), os.path.join(here, "coli"))
+                                   if os.path.isfile(c)), "")
+        if missing or not coli:
+            print("colibri UI: no folders: " + ("no such folder: " + missing[0] if missing else "coli not found"),
+                  file=sys.stderr)
+        elif a.host.strip("[]").lower() not in LOOPBACK:
+            print("colibri UI: no folders: they work only on a UI that listens on this machine", file=sys.stderr)
+        else:
+            Handler.ask = ask_bridge.Bridge(coli, a.ask_dir, a.backend.rstrip("/") + "/v1")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
