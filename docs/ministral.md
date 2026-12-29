@@ -219,3 +219,23 @@ wrong choices. `COLIBRI.md` in the folder is told to the model as the project's 
 `coli chat --dir FOLDER` creates `.xlsx`, `.pptx` and `.html` files and reads PDF, Word, Excel and PowerPoint
 files: `pip install -r c/requirements-docs.txt` (HTML needs nothing).
 
+### Charts, diagrams and pictures in HTML pages
+
+In an `.html` file, `create_document` draws three fenced blocks. The model writes the
+description, the code draws it, and the result is stored inside the page.
+
+```chart
+{"type": "bar", "title": "Cost per month", "labels": ["Jan", "Feb"], "values": [120, 95]}
+```
+```diagram
+Folder -> Parts: read
+Parts -> Database: index
+```
+```image
+{"file": "report.pdf", "page": 3}
+```
+
+Charts (bar, line, pie) need `matplotlib`, diagrams the Graphviz program
+(`sudo apt install graphviz`), pictures from a PDF `pypdf` and `Pillow`. An image block
+takes pictures stored in a PDF, not drawings, and the model cannot see them.
+
