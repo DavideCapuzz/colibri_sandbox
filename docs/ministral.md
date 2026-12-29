@@ -239,3 +239,21 @@ Charts (bar, line, pie) need `matplotlib`, diagrams the Graphviz program
 (`sudo apt install graphviz`), pictures from a PDF `pypdf` and `Pillow`. An image block
 takes pictures stored in a PDF, not drawings, and the model cannot see them.
 
+### Other services (MCP)
+
+List servers in `~/.config/colibri/mcp.json` (or the file `COLIBRI_MCP_CONFIG` names).
+A file in the project folder is never read.
+
+```json
+{"mcpServers": {
+  "colibri": {"command": "python3", "args": ["/path/to/colibri/c/coli", "mcp"]},
+  "github": {"url": "https://api.githubcopilot.com/mcp/",
+             "headers": {"Authorization": "Bearer ${GITHUB_TOKEN}"}}
+}}
+```
+
+`/mcp` lists the tools. The model finds them with `mcp_tools` and runs them with
+`mcp_call`, so many tools cost little context. Every call asks you first. In auto mode
+only tools named in the server's `"allow": [...]` list run. Modes other than `all`
+have no MCP.
+
