@@ -1,0 +1,176 @@
+{
+  "name": "colibri-ask",
+  "displayName": "Colibri Chat",
+  "description": "Chat with a local Colibri model that reads your project, edits files and runs commands after you approve.",
+  "version": "0.13.0",
+  "publisher": "colibri-local",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/JustVugg/colibri"
+  },
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Chat"
+  ],
+  "main": "./extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "It edits files and runs commands in the folder."
+    }
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "colibri",
+          "title": "Colibri",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "colibri": [
+        {
+          "type": "webview",
+          "id": "colibri.chat",
+          "name": "Chat"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "colibri.newChat",
+        "title": "Colibri: New chat"
+      },
+      {
+        "command": "colibri.restart",
+        "title": "Colibri: Reconnect"
+      },
+      {
+        "command": "colibri.askSelection",
+        "title": "Colibri: Ask about selection"
+      },
+      {
+        "command": "colibri.startServer",
+        "title": "Colibri: Start server"
+      },
+      {
+        "command": "colibri.stopServer",
+        "title": "Colibri: Stop server"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "colibri.newChat",
+          "when": "view == colibri.chat",
+          "group": "navigation"
+        },
+        {
+          "command": "colibri.restart",
+          "when": "view == colibri.chat"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "colibri.askSelection",
+          "when": "editorHasSelection",
+          "group": "9_colibri"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Colibri",
+      "properties": {
+        "colibri.coliPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Full path of the `c/coli` file in your Colibri folder."
+        },
+        "colibri.python": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Python 3.10 or newer. Empty: python3 (python on Windows)."
+        },
+        "colibri.url": {
+          "type": "string",
+          "default": "http://127.0.0.1:8000/v1",
+          "scope": "machine",
+          "description": "The running coli serve."
+        },
+        "colibri.mode": {
+          "type": "string",
+          "default": "all",
+          "enum": ["all", "code", "html", "read"],
+          "description": "What the assistant is for. Set from the panel."
+        },
+        "colibri.maxTokens": {
+          "type": "integer",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 8192,
+          "description": "Tokens per step. 0: a quarter of the context. Longer answers carry on by themselves. Reconnect to apply."
+        },
+        "colibri.saveBeforeAsking": {
+          "type": "boolean",
+          "default": true,
+          "description": "Save open files before each request, so the assistant reads what you see."
+        },
+        "colibri.keepAwake": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "Do not let the computer suspend by itself while a request runs. It cannot run through a suspend you start yourself."
+        },
+        "colibri.suggestFiles": {
+          "type": "boolean",
+          "default": true,
+          "description": "Name the files from the project graph that match a request beside it. Reconnect to apply."
+        },
+        "colibri.modelPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Model folder for Start server."
+        },
+        "colibri.ctx": {
+          "type": "integer",
+          "default": 8192,
+          "minimum": 4096,
+          "maximum": 262144,
+          "scope": "machine",
+          "description": "Context size in tokens for Start server. Larger needs more memory."
+        },
+        "colibri.gpu": {
+          "type": "string",
+          "default": "auto",
+          "enum": [
+            "auto",
+            "none"
+          ],
+          "scope": "machine",
+          "description": "GPU use for Start server."
+        },
+        "colibri.autoStartServer": {
+          "type": "boolean",
+          "default": false,
+          "scope": "machine",
+          "description": "Start the server when the panel opens and none is running."
+        },
+        "colibri.maxSteps": {
+          "type": "integer",
+          "default": 40,
+          "minimum": 1,
+          "maximum": 200,
+          "description": "Most rounds of tool calls for one request. Reconnect to apply."
+        }
+      }
+    }
+  }
+}
