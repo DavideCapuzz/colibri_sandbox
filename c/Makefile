@@ -4758,7 +4758,7 @@ install: ministral$(EXE) colibri-tui$(EXE) colibri$(EXE) glm53$(EXE) inkling$(EX
 	$(INSTALL) -m 644 family_registry.py resource_plan.py doctor.py autotune.py \
 		openai_server.py ollama_gateway.py cluster.py v4_dsml.py v41_dsml.py version.py \
 		image_engine.py audio_dmel.py compaction.py term_image.py setup_flow.py setup_hw.py setup_catalog.py \
-		setup_download.py setup_sycl.py mcp_server.py power.py model_fit.py setup_components.py sig_ed25519.py \
+		setup_download.py setup_sycl.py mcp_server.py ask.py ask_common.py ask_graph.py ask_web.py ask_docs.py ask_index.py power.py model_fit.py setup_components.py sig_ed25519.py \
 		launch.py launch_models.py screens.py connect.py commands.py monitor.py speedtest.py $(DESTDIR)$(LIBEXECDIR)/
 	$(INSTALL) -m 644 tools/*.py tools/iq3xxs_grid.json $(DESTDIR)$(LIBEXECDIR)/tools/
 	$(INSTALL) -d $(DESTDIR)$(LIBEXECDIR)/ui

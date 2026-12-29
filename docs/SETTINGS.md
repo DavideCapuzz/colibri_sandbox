@@ -25,7 +25,7 @@ Flags may also be given **after** the subcommand. Most flags map onto an engine 
 | `doctor` | Environment/health check (`--json` report, `--deep` strict preflight). |
 | `tune` | Measure and save the fastest quality-preserving execution profile for this machine/model. |
 | `run "<prompt>"` | One-shot generation for the given prompt (positional, may be multi-word). |
-| `chat` | Interactive REPL chat. |
+| `chat` | Interactive REPL chat. `!COMMAND` runs a command. `--dir FOLDER` (or `/folder PATH` inside) works in a folder: reads and edits files and runs commands, each after your yes. |
 | `serve` | Start the OpenAI-compatible HTTP server. |
 | `gateway` | Ollama's API (`/api/chat`, `/api/tags`, `/api/pull`, ...) on port `11434` in front of `coli serve`, for Open WebUI and the other Ollama clients; one engine at a time, started and swapped by model name (`--port`, `--engine-port`, `--kv-slots`, `--keep-alive`). See [openwebui.md](openwebui.md). |
 | `web` | `serve`, and the chat UI in front of it (`ui/server.py`, on the API's port + 790), opened in the browser. |

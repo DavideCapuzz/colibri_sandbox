@@ -1,0 +1,7 @@
+# Extra packages for coli chat: Excel and PowerPoint files, and reading PDF.
+openpyxl>=3.1
+python-pptx>=1.0
+pypdf>=4
+# nicer HTML pages: Markdown in full, coloured code (without them a simpler builder is used)
+markdown-it-py>=3
+pygments>=2.17

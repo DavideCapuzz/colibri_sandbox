@@ -113,3 +113,109 @@ No images, no CUDA or Metal backend. The context is 4096 tokens unless
 answers; it needs no download and no PyTorch. `python3 tools/check_ministral.py`
 is the wider comparison, and needs PyTorch and `transformers`.
 
+## Tool calls and `coli chat --dir FOLDER`
+
+The server accepts OpenAI `tools` for Ministral. `coli chat --dir FOLDER` uses them to work in a folder:
+
+```bash
+cd my-project
+/path/to/colibri/c/coli chat --model ~/Models/ministral3-3b --gpu auto --dir .
+```
+
+One command: it starts the model itself (or uses a `coli serve` that is already running).
+In a plain `coli chat`, `/folder PATH` does the same and `/exit` comes back, and
+`!COMMAND` runs a command of your own.
+
+It reads, searches and edits files under the folder and runs commands, each command and edit
+only after you answer `y`. A command you approve can reach whatever your account can.
+`!command` runs one yourself and shows the model its output. The prompt holds a short map of
+the folder, and a `project_graph` tool follows imports and names (Python, JavaScript,
+TypeScript and C, found by pattern matching, so some links are missed).
+
+The graph also holds one line about what each file is for (docstring, heading or first
+comment). It is built without the model, saved under the user's cache directory
+(`XDG_CACHE_HOME`, else `~/.cache`; `%LOCALAPPDATA%` on Windows) and updated for the files
+that changed. The files that match a request are named beside it, so the model can go
+straight to them; `--no-suggest` turns that off.
+
+`@path` in a request gives the model that file. `replace_lines` edits by line number.
+`git_history` reads commits without asking. `coli chat --review REV` (or `/review REV`) goes
+through every commit after REV one at a time and saves a report in the cache directory. One
+request may take up to 40 rounds of tool calls (`--max-steps`), and `--session FILE` keeps
+the conversation between runs.
+
+With `--web` (or `/web` in the prompt) the model can also search the internet and read a page.
+It is off by default, every search and page is shown and waits for `y`, and addresses on this
+computer or the local network are refused. Searches go to DuckDuckGo, which needs no key but
+may refuse automated requests; with `BRAVE_API_KEY` set they go to the Brave Search API.
+
+### Auto mode
+
+`coli chat --auto` (or `/auto` at the prompt) changes files and runs commands without asking.
+It does not run commands that delete, move or overwrite files, use `sudo`, push, talk to another
+computer or reach outside the folder. With `--web`, each search and page still asks. `/undo`
+takes back the file changes of the last request, not what a command did. These checks catch
+ordinary mistakes; they are not a sandbox, so commit your work first.
+
+### Working alone, and on many files
+
+`coli chat --continuous "goal"` works round after round, in auto mode, until the model ends with
+FINISHED, three rounds change nothing, or `--rounds` (20) are used. `/undo` takes back all the
+file changes of the run. `coli chat --each "*.py" "instruction"` does the instruction on each
+matching file in a conversation of its own; add `--auto` to skip the approvals. A small model
+drifts from vague goals: say exactly what to change.
+
+### Long answers and long reads
+
+A step may use a quarter of the context (`--max-tokens` sets another number). An answer cut there
+is carried on, and a cut-off file change is asked for again in smaller pieces. Only about 6000
+tokens of conversation are kept, however large `--ctx` is, because the server may have to read
+all of it again (`COLI_ASK_HISTORY` sets another number).
+
+### Larger than the context
+
+- A file of any size: `/digest FILE QUESTION` (the model's `ask_file` tool does the same) reads
+  it part by part, each part on its own, and keeps only what answers. Up to 60 parts. Every part
+  is read by the model, so a big file takes long; the same question again comes from the cache.
+  The conversation is read again afterwards.
+- A long chat: what is dropped is compressed into notes of requests, calls, results and answers,
+  made by the program without the model. `/memory` shows them. Details are lost.
+- Facts to keep: `/remember TEXT` saves a note that every later chat in the folder starts with.
+
+### A folder index for research
+
+`coli chat --index --dir FOLDER` reads every PDF, Word, Excel, PowerPoint, text and code file,
+cuts them into parts of about a page, and has the model summarise each part, each file and the
+folder. Search works after the first, fast pass. The summaries take about a minute per part on a
+laptop, so a large folder takes hours: stop with Ctrl+C whenever you like and run it again.
+Only new and changed files are done again. On Linux,
+`systemd-inhibit --what=sleep coli chat --index --dir FOLDER` keeps the computer awake.
+
+Then `/research QUESTION` answers from the best matching parts, with file and page, and the
+model has a `knowledge_search` tool. Scanned PDFs (pictures) are not read, nor old `.doc` files.
+In a git folder, ignored files are left out. The index is in the user's cache, not in the folder.
+It does not update by itself: run `--index` again after files change.
+
+### Shorter copies of a document
+
+This happens by itself for every PDF or Office file that is read (up to `COLI_ASK_AUTO_PARTS`
+parts, 20 by default; `0` turns summaries off; `read` mode writes no files). The index also keeps
+which parts share rare words, so a search follows links from one document to another.
+
+`/md FILE` saves a PDF or office file's text as Markdown without the model. `/summary FILE` has
+the model summarise each part and saves `NAME.summary.md`: far fewer tokens, with details lost.
+A stopped summary carries on where it was.
+
+### Modes
+
+`--mode` (or the Mode menu in VS Code and on the Agent page) is `all`, `code`, `html` (read
+sources and write pages) or `read` (nothing changes). Fewer tools leave more context and fewer
+wrong choices. `COLIBRI.md` in the folder is told to the model as the project's rules;
+`colibri-template.html`, with `{{title}}` and `{{content}}`, is the design of created pages.
+`/find TEXT` searches files, PDFs too, without the model.
+
+### Excel, PowerPoint, HTML and PDF
+
+`coli chat --dir FOLDER` creates `.xlsx`, `.pptx` and `.html` files and reads PDF, Word, Excel and PowerPoint
+files: `pip install -r c/requirements-docs.txt` (HTML needs nothing).
+
