@@ -3,7 +3,7 @@ PowerPoint and HTML files from a short plain-text outline.
 
 The model writes only the outline; the code here builds the file, so a small model cannot
 produce a broken one. Excel needs openpyxl, PowerPoint python-pptx, reading PDF pypdf
-(c/requirements-docs.txt); HTML needs nothing."""
+(c/requirements-docs.txt); plain HTML needs nothing, its figures see ask_figures.py."""
 import html
 import importlib
 import io
@@ -11,6 +11,7 @@ import os
 import re
 
 from ask_common import ToolError, tool
+from ask_figures import extract_figures, put_figures
 
 READABLE = (".pdf", ".docx", ".pptx", ".xlsx")
 CREATABLE = (".xlsx", ".pptx", ".html")
@@ -21,7 +22,8 @@ DOC_TOOLS = [
     tool("create_document", "Create an .xlsx, .pptx or .html file from an outline. xlsx: '## Sheet name', "
          "then one row per line with cells split by |; the first row is the header; =SUM(B2:B5) works. "
          "pptx: '# Deck title', then '## Slide title' and '- point' lines. html: Markdown, styled for you; "
-         "use this for any page or report.",
+         "use this for any page or report. html draws fenced blocks: ```chart {\"type\":\"bar|line|pie\",\"title\":\"\",\"labels\":[],"
+         "\"values\":[]} ; ```diagram with lines A -> B: label ; ```image {\"file\":\"x.pdf\",\"page\":2}.",
          ["path", "content"], path={"type": "string"}, content={"type": "string"}),
 ]
 
@@ -261,6 +263,8 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background
 pre code{padding:0;background:none}
 blockquote{margin:1.2rem 0;padding:.6rem 1.2rem;background:var(--tint);border-left:4px solid var(--accent);border-radius:0 8px 8px 0;color:var(--soft)}
 hr{border:0;border-top:1px solid var(--line);margin:2rem 0}img{max-width:100%}
+figure{margin:1.6rem 0;text-align:center}figure img{background:#fff;border-radius:10px;border:1px solid var(--line)}
+figcaption{color:var(--soft);font-size:.9rem;margin-top:.4rem}
 @media(prefers-color-scheme:dark){:root{--bg:#0f141a;--paper:#171e27;--ink:#e5eaf0;--soft:#9aa7b6;--line:#2a3441;--accent:#6ea8fe;--tint:#1d2a40;--code:#11171f}}
 @media(max-width:640px){main{margin:0;padding:1.5rem 1.1rem;border:0;border-radius:0}table{display:block;overflow-x:auto}}
 @media print{body{background:#fff}main{box-shadow:none;border:0;margin:0;max-width:none}}
@@ -383,16 +387,18 @@ def markdown(content):
 def page(title, body, extra="", guard=True):
     """A whole styled page around body. guard: opened from disk it loads and runs nothing."""
     policy = ('<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
-              'style-src \'unsafe-inline\'">\n') if guard else ""
+              'style-src \'unsafe-inline\'; img-src data:">\n') if guard else ""
     return ('<!doctype html>\n<html>\n<head>\n<meta charset="utf-8">\n'
             '<meta name="viewport" content="width=device-width,initial-scale=1">\n' + policy +
             f"<title>{title}</title>\n<style>{STYLE}{extra}</style>\n</head>\n<body>\n<main>\n{body}\n</main>\n</body>\n</html>\n")
 
 
-def build_html(content, template=""):
+def build_html(content, template="", resolve=None):
+    content, figures = extract_figures(content, resolve)
     heading = re.search(r"(?m)^#\s+(.+)$", str(content))
     title = html.escape(clean(heading.group(1).strip())) if heading else "Document"
     body, extra = library_markdown(content) or (markdown(content), "")
+    body = put_figures(body, figures)
     if "{{content}}" in template:            # the folder's own page design
         return template.replace("{{title}}", title).replace("{{content}}", body).encode("utf-8")
     return page(title, body, extra).encode("utf-8")
@@ -418,10 +424,10 @@ def styled(content):
     return page(title, content, guard=False)       # it may need its own script
 
 
-def build(path, content, template=""):
+def build(path, content, template="", resolve=None):
     kind = os.path.splitext(path)[1].lower()
     if kind not in CREATABLE:
         raise ToolError("create_document makes .xlsx, .pptx and .html files; use write_file for others")
     if kind == ".html":
-        return build_html(content, template)
+        return build_html(content, template, resolve)
     return {".xlsx": build_xlsx, ".pptx": build_pptx}[kind](content)

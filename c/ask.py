@@ -1055,7 +1055,7 @@ class Agent:
         rel = os.path.relpath(full, self.root).replace(os.sep, "/")
         if ".git" in rel.lower().split("/"):
             raise ToolError("that is one of git's own files")
-        data = ask_docs.build(full, str(content), self.optional_file(TEMPLATE_FILE))
+        data = ask_docs.build(full, str(content), self.optional_file(TEMPLATE_FILE), self.path)
         exists = os.path.isfile(full)
         old = digest(full) if exists else None
         title = ("Replace " if exists else "Create ") + rel
