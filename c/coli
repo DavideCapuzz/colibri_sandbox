@@ -7,6 +7,8 @@ Run GLM-5.2 (744B) locally on CPU with roughly 15-26 GB of RAM.
                             the engine, download, then start the chat
   coli start / status / logs  start, inspect, or read the log of what setup configured
   coli chat                 interactive chat (loads the model once)
+  coli chat --dir FOLDER    the chat works in FOLDER: reads and edits files, runs commands
+                            after your yes (in any chat: !COMMAND, /folder PATH)
   coli serve                OpenAI-compatible HTTP API (persistent engine)
   coli run "prompt"         one-shot generation
   coli info                 model, RAM, disk, and configuration status
@@ -2563,6 +2565,7 @@ def render_gen_stats(st, mode):
 # i due punti e non si toglie a nessuno l'abitudine.
 CHAT_COMMANDS = {
     "file":   "PATH       a text file or a PDF, read here, its text sent with your next message",
+    "folder": "[PATH]     work in a folder: read and change its files, run commands (!COMMAND runs one yourself)",
     "decide": "a | b | c  System One mode: score the options instead of generating; no options returns to chat",
     "reset": "            start the conversation again",
     "benchmark": "[full]     speed test of this model, fixed prompts: a report to paste into an issue",
@@ -2716,6 +2719,57 @@ def sse_data(lines):
             data.append(value[1:] if value.startswith(" ") else value)
 
 
+def add_folder_options(p):
+    """`coli chat` on a folder: the model reads and changes its files and runs commands (ask.py)."""
+    p.add_argument("task",nargs="*",help="with --dir: one request, then leave")
+    p.add_argument("--dir",default=None,help="work in this folder")
+    p.add_argument("--auto",action="store_true",help="decide alone: change files and run commands without asking")
+    p.add_argument("--continuous",action="store_true",help="work alone until the request is done (implies --auto)")
+    p.add_argument("--rounds",type=int,help="most rounds of --continuous")
+    p.add_argument("--index",action="store_true",help="summarise every file of the folder for fast research")
+    p.add_argument("--mode",choices=["all","code","html","read"],help="what the assistant is for")
+    p.add_argument("--each",metavar="PATTERN",help="do the request on every matching file, one at a time")
+    p.add_argument("--max-steps",type=int,help="most rounds of tool calls for one request")
+    p.add_argument("--session",help="keep the conversation in this file, and go on from it")
+    p.add_argument("--review",metavar="REV",help="review every commit after REV, then leave")
+    p.add_argument("--web",action="store_true",help="let the model search the internet, asking each time")
+    p.add_argument("--no-suggest",action="store_true",help="do not name files from the project graph")
+    p.add_argument("--json",action="store_true",help="JSON lines on stdin/stdout, for editors and the web page")
+    p.add_argument("--url",help="a running server's address ending in /v1")
+
+FOLDER_FLAGS=("web","auto","continuous","no_suggest","json","index")
+FOLDER_VALUES=("rounds","max_steps","session","review","each","mode")
+
+def folder_wanted(a):
+    """The folder this chat was asked to work in, or None for a plain chat."""
+    if getattr(a,"dir",None):
+        return a.dir
+    used=any(getattr(a,n,None) for n in ("task","auto","continuous","index","each","review","mode","json","session"))
+    return "." if used else None
+
+def run_assistant(a, url, folder):
+    import ask
+    argv=["--dir",folder,"--url",url]
+    if getattr(a,"temp",None) is not None: argv+=["--temp",str(a.temp)]
+    if getattr(a,"ngen",None): argv+=["--max-tokens",str(a.ngen)]
+    for name in FOLDER_VALUES:
+        if getattr(a,name,None) is not None: argv+=["--"+name.replace("_","-"),str(getattr(a,name))]
+    argv+=["--"+n.replace("_","-") for n in FOLDER_FLAGS if getattr(a,n,False)]
+    if getattr(a,"api_key",None): os.environ["COLI_API_KEY"]=a.api_key
+    return ask.main(argv+["--"]+list(getattr(a,"task",None) or []))
+
+def chat_shell(command):
+    """!COMMAND in a plain chat: the user's own command, run here. Returns what it printed."""
+    try:
+        done=subprocess.run(command,shell=True,capture_output=True,text=True,errors="replace",timeout=600)
+    except (subprocess.TimeoutExpired,KeyboardInterrupt):
+        print(f"  {C.yel}  the command was stopped{C.r}\n"); return ""
+    out=(done.stdout+done.stderr).rstrip()
+    out=re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]","",out)      # no escape codes into the terminal
+    if out: print(out)
+    print(f"  {C.dim}[exit code {done.returncode}] goes with your next message{C.r}\n")
+    return f"I ran `{command}` (exit code {done.returncode}):\n```\n{out[-4000:]}\n```"
+
 def chat_attached(a, base, model_id):
     """The chat REPL over HTTP against a running `coli serve`.
 
@@ -2727,6 +2781,8 @@ def chat_attached(a, base, model_id):
     re-prefill too. The engine byte-protocol stays untouched — this is plain
     OpenAI SSE over localhost, stdlib only."""
     import urllib.request, urllib.error
+    if folder_wanted(a) is not None:
+        return run_assistant(a, base.rstrip("/")+"/v1", folder_wanted(a))
     print(f"  {C.grn}✦ attached{C.r} {C.dim}to {base} · model {model_id} · the engine stays warm after you quit{C.r}")
     print(f"  {C.dim}type and press Enter · Ctrl-C stops the answer · :reset starts a new conversation · :q exits{C.r}")
     print(f"  {C.dim}/ for commands · TAB completes · /decide puts the SAME model in System One mode{C.r}\n")
@@ -2752,6 +2808,10 @@ def chat_attached(a, base, model_id):
         msg=msg.strip("\r\n")
         if msg in (":q","/q","exit"): break
         if not msg.strip(): continue
+        if msg.startswith("!") and msg[1:].strip():
+            block=chat_shell(msg[1:].strip())
+            if block: preload += ("\n\n" if preload else "") + block
+            continue
         # Una riga che comincia con / o : e un COMANDO, giusto o sbagliato che
         # sia: non finisce mai al modello. Prima un refuso partiva come domanda.
         name, rest = chat_command(msg)
@@ -2760,6 +2820,12 @@ def chat_attached(a, base, model_id):
             chat_commands_help(); continue
         if name in ("quit",): break
         if name == "help": chat_commands_help(); continue
+        if name == "folder":
+            folder=os.path.expanduser(rest.strip() or ".")
+            if not os.path.isdir(folder): print(f"  {C.yel}  no such folder: {folder}{C.r}\n"); continue
+            print(f"  {C.dim}working in the folder · /exit comes back to this chat{C.r}")
+            run_assistant(a, base.rstrip("/")+"/v1", folder)
+            continue
         if name == "file":
             if not rest: print(f"  {C.yel}  /file needs a path: /file ~/notes.txt{C.r}\n"); continue
             block = read_document(rest, base)
@@ -3828,6 +3894,12 @@ def cmd_tui(a):
             except subprocess.TimeoutExpired: p.kill()
 
 def cmd_chat(a):
+    # an editor or the web page (--json), or --url: the server is already running
+    if getattr(a,"json",False) or (getattr(a,"url",None) and folder_wanted(a) is not None):
+        url=a.url or (getattr(a,"attach",None) or "http://127.0.0.1:8000").rstrip("/")+"/v1"
+        sys.exit(run_assistant(a, url, a.dir or "."))
+    if folder_wanted(a) is not None and not a.ctx:
+        a.ctx=8192                   # tools and file contents need room
     # ATTACH: a running `coli serve` beats a private engine every time — the load
     # (34-136 s) and the cache warmth survive between sessions. Explicit --attach
     # wins; otherwise probe localhost quietly and use it if it's there. --no-attach
@@ -5266,6 +5338,7 @@ def _build_parser():
                     help="generation statistics footer after each answer: full (tokens, seconds, tok/s), "
                          "compact (tokens, tok/s), off. Default from COLI_CHAT_STATS, else full. "
                          "Counts are exact when the server reports completion_tokens, ~estimated otherwise.")
+    add_folder_options(pc)
     pt=sub.add_parser("tui", parents=[common],
                       help="the terminal interface (colibri-tui) on a running coli serve, or on one it starts for --model")
     pt.add_argument("--attach", default=None, metavar="URL",
