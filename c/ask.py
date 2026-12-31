@@ -1722,13 +1722,24 @@ class Terminal:
 
     def confirm(self, kind, title, detail, extra):
         self.end_line()
-        print(f"\n--- {title} " + "-" * max(3, 50 - len(title)))
-        print(printable(clip(detail, 6000)).rstrip())
-        print("-" * 55)
+        color = sys.stdout.isatty()
+
+        def paint(code, text):
+            return f"\033[{code}m{text}\033[0m" if color else text
+
+        print("\n" + paint("1;33", f"--- {title} " + "-" * max(3, 50 - len(title))))
+        for line in printable(clip(detail, 6000)).rstrip().split("\n"):
+            if kind == "edit" and line.startswith("+") and not line.startswith("+++"):
+                line = paint("32", line)
+            elif kind == "edit" and line.startswith("-") and not line.startswith("---"):
+                line = paint("31", line)
+            print(line)
+        print(paint("1;33", "-" * 55))
         if extra.get("warning"):
-            print("WARNING:", extra["warning"])
+            print(paint("1;31", "WARNING: " + printable(extra["warning"])))
+        verb = {"edit": "Apply", "web": "Allow", "mcp": "Allow", "create": "Create"}.get(kind, "Run")
         try:
-            answer = input("Apply? [y/N] " if kind == "edit" else "Run? [y/N] ")
+            answer = input(paint("1;33", f"{verb}? [y/N] "))
         except EOFError:
             return False
         return answer.strip().lower() in ("y", "yes")
@@ -1739,8 +1750,11 @@ class Terminal:
 
 HELP = """  !COMMAND     run a shell command yourself; the model sees its output
   /map         show the folder map again
-  /clear       forget the conversation     /exit     leave
+  /clear       forget the conversation     /exit     back / quit
+  /leave       leave, the model stays loaded
   /web         turn internet search on or off
+  /continuous  turn "work until done" on or off for your requests
+  /awake       keep the computer awake while working, on or off
   /mcp         the connected services and their tools
   /auto        turn auto mode on or off: no questions before commands and changes
   /undo        take back the file changes of the last request
@@ -1762,18 +1776,76 @@ HELP = """  !COMMAND     run a shell command yourself; the model sees its output
   Ctrl+C       stop the answer or the command that is running"""
 
 
+class Awake:
+    """Keeps the computer from suspending by itself while a request runs. Each helper holds
+    its lock while `cat` (or PowerShell) reads from us, so it also ends if this process does."""
+
+    def __init__(self):
+        self.helpers = []
+
+    @staticmethod
+    def commands(platform=sys.platform):
+        if platform == "darwin":
+            return [["caffeinate", "-i", "-s", "cat"]]
+        if platform == "win32":
+            script = ("$m = '[DllImport(\"kernel32.dll\")] public static extern uint "
+                      "SetThreadExecutionState(uint flags);';"
+                      "$k = Add-Type -MemberDefinition $m -Name Power -Namespace Colibri -PassThru;"
+                      "[void]$k::SetThreadExecutionState([uint32]'0x80000001');"
+                      "[void][Console]::In.ReadToEnd()")
+            encoded = base64.b64encode(script.encode("utf-16le")).decode()
+            return [["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded]]
+        # GNOME watches its own inhibitors, other desktops logind's: hold both
+        return [["gnome-session-inhibit", "--app-id", "colibri", "--reason", "Colibri is answering",
+                 "--inhibit", "suspend:idle", "cat"],
+                ["systemd-inhibit", "--what=sleep:idle", "--who=coli chat",
+                 "--why=Colibri is answering", "cat"]]
+
+    def hold(self):
+        """True when at least one helper started."""
+        for command in self.commands():
+            if shutil.which(command[0]):
+                self.helpers.append(subprocess.Popen(
+                    command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL, start_new_session=True))
+        return bool(self.helpers)
+
+    def release(self):
+        for helper in self.helpers:
+            helper.stdin.close()
+            try:
+                helper.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                helper.kill()
+        self.helpers = []
+
+
+left = False          # /leave was typed: coli chat then keeps the engine it started
+
+
 def repl(agent, ui):
+    global left
+    left = False
     print(f"coli chat · {agent.model} · {agent.root} · {agent.file_count} files · context {agent.ctx}")
     if agent.ctx < 8192:
         print("Tip: start the server with --ctx 8192 so longer files and conversations fit.")
     print(HELP)
+    bold, off = ("\033[1;33m", "\033[0m") if sys.stdout.isatty() else ("", "")
+    print(f"\n  {bold}/leave{off} leaves with the model still loaded  ·  {bold}/exit{off} goes back  ·  "
+          f"{bold}Ctrl+C{off} stops the answer")
+    print(f"Switches: {bold}/web{off} internet  ·  {bold}/auto{off} do not ask  ·  "
+          f"{bold}/continuous{off} work until done  ·  {bold}/awake{off} keep the PC awake")
     try:
         agent.prepare()
     except KeyboardInterrupt:
         print("\n(reading stopped)")
+    awake, keep_awake, until_done = Awake(), False, False
     while True:
+        awake.release()
+        on = [name for name, value in (("internet", agent.web), ("auto", agent.auto),
+                                       ("until done", until_done), ("awake", keep_awake)) if value]
         try:
-            line = input("\nfolder> ").strip()
+            line = input(f"\nfolder [{', '.join(on)}]> " if on else "\nfolder> ").strip()
         except KeyboardInterrupt:
             print("\n(/exit to leave)")
             continue
@@ -1783,8 +1855,11 @@ def repl(agent, ui):
         try:
             if not line:
                 continue
-            if line in ("/exit", "/quit"):
+            if line in ("/exit", "/quit", "/leave"):
+                left = line == "/leave"
                 return 0
+            if keep_awake and line != "/awake":
+                awake.hold()
             if line == "/help":
                 print(HELP)
             elif line.startswith("/review "):
@@ -1807,6 +1882,17 @@ def repl(agent, ui):
             elif line == "/auto":
                 agent.auto = not agent.auto
                 print("Auto mode is " + ("on: no questions. /undo takes file changes back." if agent.auto else "off."))
+            elif line == "/continuous":
+                until_done = not until_done
+                print("Work until done is " + ("on: each request is a goal, worked on without asking."
+                                               if until_done else "off."))
+            elif line == "/awake":
+                keep_awake = not keep_awake
+                if keep_awake and not awake.hold():
+                    keep_awake = False
+                    print("No sleep inhibitor works here.")
+                else:
+                    print("Keep awake is " + ("on while a request runs." if keep_awake else "off."))
             elif line.startswith("/continuous "):
                 agent.continuous(line[12:])
                 ui.end_line()
@@ -1852,7 +1938,10 @@ def repl(agent, ui):
                 if command:
                     agent.add_output(command, agent.shell(command))
             else:
-                agent.ask(line)
+                if until_done:
+                    agent.continuous(line)
+                else:
+                    agent.ask(line)
                 ui.end_line()
         except KeyboardInterrupt:
             ui.end_line()

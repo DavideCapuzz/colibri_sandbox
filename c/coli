@@ -2570,6 +2570,7 @@ CHAT_COMMANDS = {
     "reset": "            start the conversation again",
     "benchmark": "[full]     speed test of this model, fixed prompts: a report to paste into an issue",
     "help":  "            this list",
+    "leave": "           leave the chat, the model stays loaded",
     "quit":  "            leave (also :q)",
 }
 
@@ -2758,6 +2759,11 @@ def run_assistant(a, url, folder):
     if getattr(a,"api_key",None): os.environ["COLI_API_KEY"]=a.api_key
     return ask.main(argv+["--"]+list(getattr(a,"task",None) or []))
 
+def assistant_left():
+    """Was the folder assistant left with /leave?"""
+    ask=sys.modules.get("ask")
+    return bool(ask and getattr(ask,"left",False))
+
 def chat_shell(command):
     """!COMMAND in a plain chat: the user's own command, run here. Returns what it printed."""
     try:
@@ -2770,6 +2776,40 @@ def chat_shell(command):
     print(f"  {C.dim}[exit code {done.returncode}] goes with your next message{C.r}\n")
     return f"I ran `{command}` (exit code {done.returncode}):\n```\n{out[-4000:]}\n```"
 
+def chat_left_file():
+    """Where /leave notes the engine it left loaded. In the user's own cache, not the shared
+    temp folder: the next chat sends its messages to the port named here."""
+    root=os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"),".cache")
+    return os.path.join(root,"colibri","chat-left.json")
+
+def chat_engine_log():
+    path=os.path.join(os.path.dirname(chat_left_file()),"chat-engine.log")
+    os.makedirs(os.path.dirname(path),mode=0o700,exist_ok=True)
+    return path
+
+def chat_left_engine(api_key=None):
+    """(port, pid, model id) of the engine a chat left loaded, or None if it is gone."""
+    try:
+        with open(chat_left_file(),encoding="utf-8") as f: left=json.load(f)
+        port,pid=int(left["port"]),int(left["pid"])
+        if _pid_alive(pid) and server_probe(f"http://127.0.0.1:{port}",api_key,timeout=1.0)==left["model"]:
+            return port,pid,left["model"]
+    except (OSError,ValueError,KeyError,TypeError): pass
+    return None
+
+def chat_leave_engine(port, pid, model_id):
+    with open(chat_left_file(),"w",encoding="utf-8") as f:
+        json.dump({"port":port,"pid":pid,"model":model_id},f)
+    print(f"  {C.grn}{C.b}the model stays loaded.{C.r} Come back with {C.teal}{C.b}coli chat{C.r} · "
+          f"stop it with {C.teal}{C.b}coli stop{C.r}")
+
+def chat_leave_hint(private):
+    """The ways out, where they are seen."""
+    quit_does="leave and stop the model" if private else "leave"
+    print(f"  {C.yel}{C.b}/leave{C.r}{C.b} leave the chat, the model stays loaded{C.r}  ·  "
+          f"{C.yel}{C.b}/quit{C.r} {quit_does}  ·  {C.yel}{C.b}Ctrl-C{C.r} stop the answer")
+    print(f"  {C.yel}{C.b}/folder .{C.r} work on the files of this folder\n")
+
 def chat_attached(a, base, model_id):
     """The chat REPL over HTTP against a running `coli serve`.
 
@@ -2781,11 +2821,14 @@ def chat_attached(a, base, model_id):
     re-prefill too. The engine byte-protocol stays untouched — this is plain
     OpenAI SSE over localhost, stdlib only."""
     import urllib.request, urllib.error
+    private=bool(getattr(a,"private_engine",False))
     if folder_wanted(a) is not None:
-        return run_assistant(a, base.rstrip("/")+"/v1", folder_wanted(a))
-    print(f"  {C.grn}✦ attached{C.r} {C.dim}to {base} · model {model_id} · the engine stays warm after you quit{C.r}")
-    print(f"  {C.dim}type and press Enter · Ctrl-C stops the answer · :reset starts a new conversation · :q exits{C.r}")
+        code=run_assistant(a, base.rstrip("/")+"/v1", folder_wanted(a))
+        return "leave" if assistant_left() else code
+    print(f"  {C.grn}✦ attached{C.r} {C.dim}to {base} · model {model_id}{C.r}")
+    print(f"  {C.dim}type and press Enter · :reset starts a new conversation{C.r}")
     print(f"  {C.dim}/ for commands · TAB completes · /decide puts the SAME model in System One mode{C.r}\n")
+    chat_leave_hint(private)
     install_chat_completer()
     arch=server_arch(base, getattr(a,"api_key",None))
     if arch in CHAT_THINK_OFF and getattr(a,"think",None) is None:
@@ -2800,6 +2843,8 @@ def chat_attached(a, base, model_id):
             print(f"  {C.dgray}╭{'─'*w}╮{C.r}")
             try: msg=read_prompt(f"  {C.dgray}│{C.r} {C.teal}{C.b}›{C.r} ")
             except EOFError: print(); break
+            except KeyboardInterrupt:
+                print(); chat_leave_hint(private); continue
             try: msg=redraw_prompt_box(msg, w)
             except Exception: print(f"  {C.dgray}╰{'─'*w}╯{C.r}")
         else:
@@ -2819,12 +2864,14 @@ def chat_attached(a, base, model_id):
             print(f"  {C.yel}  comando sconosciuto: {msg.split()[0]}{C.r}")
             chat_commands_help(); continue
         if name in ("quit",): break
+        if name == "leave": return "leave"
         if name == "help": chat_commands_help(); continue
         if name == "folder":
             folder=os.path.expanduser(rest.strip() or ".")
             if not os.path.isdir(folder): print(f"  {C.yel}  no such folder: {folder}{C.r}\n"); continue
             print(f"  {C.dim}working in the folder · /exit comes back to this chat{C.r}")
             run_assistant(a, base.rstrip("/")+"/v1", folder)
+            if assistant_left(): return "leave"
             continue
         if name == "file":
             if not rest: print(f"  {C.yel}  /file needs a path: /file ~/notes.txt{C.r}\n"); continue
@@ -2995,7 +3042,8 @@ def chat_attached(a, base, model_id):
             print(f"  {C.yel}…cut off: the response reached "
                   f"{'--ngen ('+str(a.ngen)+' tokens)' if getattr(a,'ngen',None) else 'the end of the context'}{C.r}")
         print()
-    print(f"  {C.dim}goodbye — the engine keeps running for the next chat 🐦{C.r}")
+    print(f"  {C.dim}goodbye 🐦{C.r}" if private else
+          f"  {C.dim}goodbye — the engine keeps running for the next chat 🐦{C.r}")
 
 def kv_resume_notice(model_dir):
     """SERVE mode silently resumes .coli_kv from disk (glm.c kv_disk_load): a chat
@@ -3914,6 +3962,9 @@ def cmd_chat(a):
                     time.sleep(1); mid=server_probe(base, getattr(a,"api_key",None))
             finally:
                 sp.stop()
+        if not mid and not getattr(a,"attach",None):
+            left=chat_left_engine(getattr(a,"api_key",None))
+            if left: base,mid=f"http://127.0.0.1:{left[0]}",left[2]
         if mid:
             entry=server_model_entry(base, getattr(a,"api_key",None))
             serves_images="image_generation" in (entry.get("capabilities") or [])
@@ -3979,20 +4030,42 @@ def cmd_chat(a):
              str(serve_max_tokens(a))]
         if a.cap is not None: cmd+=["--cap",str(a.cap)]
         if a.api_key: cmd+=["--api-key",a.api_key]
-        p=subprocess.Popen(cmd,env=env_for_engine(a,arch))
+        # Its own process group: Ctrl-C at the prompt is for the chat, and must not reach the
+        # engine. Its messages go to a file, so that it can outlive this terminal (/leave).
+        log=chat_engine_log()
+        group=({"creationflags":subprocess.CREATE_NEW_PROCESS_GROUP} if os.name=="nt"
+               else {"start_new_session":True})
+        with open(log,"w",encoding="utf-8") as out:
+            p=subprocess.Popen(cmd,env=env_for_engine(a,arch),stdin=subprocess.DEVNULL,
+                               stdout=out,stderr=subprocess.STDOUT,**group)
+        def log_lines():
+            try:
+                with open(log,encoding="utf-8",errors="replace") as f: return f.read().splitlines()
+            except OSError: return []
+        # a closed terminal must still stop the engine
+        def hang_up(*_): sys.exit(1)
+        before={name:signal.signal(getattr(signal,name),hang_up)
+                for name in ("SIGHUP","SIGTERM") if hasattr(signal,name)}
+        keep=False
         try:
             sp=Spinner(f"loading {model_id}…"); sp.start()
             for _ in range(1800):
                 if p.poll() is not None:
-                    sp.stop(); sys.exit(f"{model_id} server exited while loading")
+                    sp.stop(); print("\n".join(log_lines()[-20:]))
+                    sys.exit(f"{model_id} server exited while loading")
                 if server_probe(private,a.api_key,timeout=1.0)==model_id:
                     sp.stop()
-                    chat_attached(a,private,model_id)
+                    for line in log_lines():
+                        if line.startswith("["+arch+"]"): print(f"  {C.dim}{line}{C.r}")
+                    a.private_engine=True
+                    if chat_attached(a,private,model_id)=="leave":
+                        keep=True; chat_leave_engine(port,p.pid,model_id)
                     return
                 time.sleep(1)
             sp.stop(); sys.exit(f"timed out loading {model_id}")
         finally:
-            if p.poll() is None:
+            for name,handler in before.items(): signal.signal(getattr(signal,name),handler)
+            if not keep and p.poll() is None:
                 p.terminate()
                 try: p.wait(timeout=10)
                 except subprocess.TimeoutExpired: p.kill()
@@ -4593,6 +4666,7 @@ def cmd_stop(a):
     real processes: the pidfile first, then /proc by cmdline/environ — only
     the requested port's tagged engine and matching `coli serve` wrapper."""
     banner("stop")
+    asked=a.port
     if a.port is None:
         # Default 8000, or the port `coli setup` configured: the same server
         # `coli start` launched is the one `coli stop` stops.
@@ -4602,6 +4676,9 @@ def cmd_stop(a):
         except Exception:
             a.port=8000
     targets={}  # pid -> descrizione
+    if asked is None:
+        left=chat_left_engine()
+        if left: targets[left[1]]=f"engine left loaded by coli chat (port {left[0]})"
     pf=serve_pidfile(a.port)
     stale=False
     try:
