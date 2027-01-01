@@ -2846,6 +2846,11 @@ def chat_attached(a, base, model_id):
                     usage=ev.get("usage")
                     if isinstance(usage,dict) and isinstance(usage.get("completion_tokens"),int):
                         exact_tokens=usage["completion_tokens"]
+                    documents=ev.get("documents")
+                    if isinstance(documents,dict):
+                        sp.stop()
+                        say_document_parts(documents)
+                        sp=Spinner("thinking…"); sp.start()
                     compaction=ev.get("compaction")
                     if (isinstance(compaction,dict)
                             and compaction.get("summarized_messages")!=compaction_seen):
@@ -3186,6 +3191,12 @@ def is_local_base(base):
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
         return False
+
+
+def say_document_parts(cut):
+    """A document larger than the context went as its passages about the question (doc_fit)."""
+    print(f"  {C.dgray}✦ the document does not fit the model's context: sent {cut.get('sent')} of "
+          f"{cut.get('total')} parts, picked for this question{C.r}")
 
 
 def chat_preload(a, base=None):
@@ -4020,7 +4031,11 @@ def cmd_chat(a):
                         preload+=("\n\n" if preload else "")+block
                         print(f"  {C.dim}  it goes with your next message{C.r}\n")
                     continue
-                if preload: msg=preload+"\n\n"+msg; preload=""   # --file and /file: with this message
+                if preload:                                        # --file and /file: with this message
+                    import doc_fit                                 # whole while it fits the context
+                    msg, cut=doc_fit.fit_text(preload, msg, int(e.get("CTX") or 4096), ngen_for(a,interactive=True))
+                    if cut: say_document_parts(cut)
+                    preload=""
                 p.stdin.write((msg.replace("\n"," ")+"\n").encode()); p.stdin.flush()
             print(f"\n  {C.teal}◆ colibri{C.r}")
             dec=codecs.getincrementaldecoder("utf-8")("replace")
