@@ -7542,6 +7542,7 @@ def conversation_cache_slot(messages, kv_slots):
 
 # ---- context compaction (lives in c/compaction.py; re-exported here) ----------------------
 compaction.set_error_class(APIError)
+import doc_fit
 from compaction import (
     COMPACT_ASK,
     COMPACT_DEFAULT_RATIO,
@@ -12258,7 +12259,7 @@ class APIHandler(BaseHTTPRequestHandler):
 
     def generation(self, body, prompt, request_id, chat, tools=None, tool_choice=None,
                    enable_thinking=False, audio=None, image=None,
-                   add_generation_prompt=True, compaction=None, fit=False):
+                   add_generation_prompt=True, compaction=None, fit=False, documents=None):
         # COLI_DEBUG tees the engine transaction to stderr: 1 = decoded output stream only,
         # 2 = both sides (rendered prompt + output). render_chat already folds prior turns and
         # tool results into `prompt`, so level 2 is the full conversation the engine saw.
@@ -12340,6 +12341,8 @@ class APIHandler(BaseHTTPRequestHandler):
             if compaction:
                 # the conversation ran on a summary of its first messages (context_compaction)
                 queue_headers["x-colibri-compacted-messages"] = str(compaction["summarized_messages"])
+            if documents:
+                queue_headers["x-colibri-document-parts"] = f"{documents['sent']}/{documents['total']}"
             if not stream:
                 choices = []
                 total_stats = None
@@ -12455,6 +12458,8 @@ class APIHandler(BaseHTTPRequestHandler):
                          "model": self.server.model_id, "choices": choices, "usage": self.usage(total_stats)}
                 if compaction:
                     reply["compaction"] = compaction
+                if documents:
+                    reply["documents"] = documents
                 self.send_json(200, reply, request_id, queue_headers)
                 return
 
@@ -12547,11 +12552,14 @@ class APIHandler(BaseHTTPRequestHandler):
                 if chat:
                     event([{"index": 0, "delta": {"role": "assistant", "content": ""},
                             "logprobs": None, "finish_reason": None}])
-                if compaction:
+                if compaction or documents:
                     # before any text, so a client can say why the model's view is shorter
+                    extra = {"compaction": compaction} if compaction else {}
+                    if documents:
+                        extra["documents"] = documents
                     data = json.dumps({"id": completion_id, "object": stream_object,
                                        "created": created, "model": self.server.model_id,
-                                       "choices": [], "compaction": compaction},
+                                       "choices": [], **extra},
                                       ensure_ascii=False, separators=(",", ":"))
                     with ka_lock:
                         try:
@@ -12794,10 +12802,18 @@ class APIHandler(BaseHTTPRequestHandler):
         done, summary = (self.server.compactions.find(keys[:len(conversation)]) if compact
                          else (0, None))
         report = None
-        for attempt in range(4):
-            view = messages if summary is None else with_summary(lead, summary) + conversation[done:]
+        # documents too large for the context go as their passages about the question (doc_fit)
+        documents = (doc_fit.Documents(conversation)
+                     if compact and all(isinstance(m, dict) for m in messages) else None)
+        room = self._document_room(body, lead, conversation, documents) if documents else None
+        sent, shrunk = None, 0
+        for attempt in range(6):
+            history = conversation if room is None else documents.stripped
+            view = lead + history if summary is None else with_summary(lead, summary) + history[done:]
             if summary is not None:
                 report = {"summarized_messages": done, "summary": summary}
+            if room is not None:
+                view, sent = documents.place(view, room)
             audio_clips = [] if ARCH == "inkling" else None
             expanded, image = self.expand_images(view)
             add_generation_prompt = resolve_generation_prompt(expanded, body)
@@ -12812,7 +12828,8 @@ class APIHandler(BaseHTTPRequestHandler):
                                     enable_thinking=enable_thinking,
                                     add_generation_prompt=add_generation_prompt,
                                     audio=b"".join(audio_clips) if audio_clips else None,
-                                    image=image, compaction=report, fit=compact and attempt == 0)
+                                    image=image, compaction=report, fit=compact and attempt == 0,
+                                    documents=sent)
                     return
                 except APIError as error:
                     context = getattr(error, "context", None)
@@ -12823,11 +12840,21 @@ class APIHandler(BaseHTTPRequestHandler):
                     if image is None and len(prompt) >= 256:
                         self.server.note_prompt_size(prompt, {"prompt_tokens": used})
                     exceeded = error
+                    if documents and room is None:       # the context was not known before
+                        room = self._document_room(body, lead, conversation, documents)
+                        if room is not None:
+                            continue
+                    if room is not None and not shrunk:  # more tokens a character than estimated
+                        room, shrunk = int(room * 0.8 * limit / max(used, limit)), 1
+                        continue
             # a stream already open (the first try waited in the queue) gets its comments through the summary too
             with self._queue_heartbeat(request_id, bool(getattr(self, "_early_stream", False))):
-                moved = self._compact(body, messages, lead, conversation, keys, done, summary, render)
+                moved = self._compact(body, messages, lead, history, keys, done, summary, render)
             if moved is None:
                 if isinstance(exceeded, APIError):
+                    if room is not None and shrunk < 3:
+                        room, shrunk = room // 2, shrunk + 1
+                        continue
                     raise exceeded
                 compact = False          # nothing older to summarize: let the engine fit the answer
                 continue
@@ -12835,6 +12862,23 @@ class APIHandler(BaseHTTPRequestHandler):
         raise APIError(400, "The conversation does not fit the model's context even after "
                             "summarizing it: the last message alone is too long.",
                        "messages", "context_length_exceeded")
+
+    def _document_room(self, body, lead, conversation, documents):
+        """The characters of passages to send instead of the documents, or None while the
+        conversation fits with them whole (or they are not what fills it)."""
+        limit = getattr(self.server, "context_limit", None)
+        if not limit:
+            return None
+        ratio = getattr(self.server, "tokens_per_char", None) or COMPACT_DEFAULT_RATIO
+        try:
+            maximum = generation_options(body, self.server.max_tokens)[0]
+        except APIError:
+            return None
+        total = sum(estimate_message_tokens(m, ratio) for m in lead + conversation)
+        if total + min(maximum, limit // 4) + 64 <= limit or documents.chars * ratio < limit // 8:
+            return None
+        other = sum(estimate_message_tokens(m, ratio) for m in lead + documents.stripped[-1:])
+        return doc_fit.room_chars(limit, ratio, other, maximum)
 
     def _context_pressure(self, body, prompt):
         """True when the prompt, by the measured tokens per character, leaves the answer

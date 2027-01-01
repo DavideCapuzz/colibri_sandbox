@@ -215,6 +215,34 @@ class ContextCompactionE2E(unittest.TestCase):
         self.assertEqual(health.get("context_tokens"), CAPACITY)
         self.assertEqual(health.get("max_tokens"), 64)   # --max-tokens: the web UI's default
 
+    def test_9_a_large_document_goes_as_its_passages(self):
+        pages = "\n\n".join(f"[Pagina {n}]\n" + "routine matters of the project. " * 12
+                            for n in range(1, 21))
+        pages = pages.replace("[Pagina 14]\n", "[Pagina 14]\nThe calibration constant is 4471.\n")
+        document = f'Attached document "m.pdf" (20 pages):\n\n{pages}\n\n---\n\n'
+        question = {"role": "user", "content": document + "What is the calibration constant?"}
+        body = {"messages": [question], "max_tokens": 16, "context_compaction": "auto"}
+        start = len(self.prompts())
+        reply, headers = self.post(body)
+        self.assertEqual(reply["choices"][0]["message"]["content"], "Noted, turn answered.")
+        sent = reply["documents"]
+        self.assertEqual(sent["names"], ["m.pdf"])
+        self.assertLess(sent["sent"], sent["total"])
+        self.assertEqual(headers.get("x-colibri-document-parts"), f"{sent['sent']}/{sent['total']}")
+        final = self.prompts()[-1]
+        self.assertFalse(final["refused"])
+        self.assertIn("4471", final["prompt"])
+        self.assertIn("You have not read the rest", final["prompt"])
+        self.assertNotIn("Summarize our conversation", "".join(p["prompt"] for p in self.prompts()[start:]))
+        # a follow-up streams, still without the whole document
+        body["messages"] = [question, {"role": "assistant", "content": "4471."},
+                            {"role": "user", "content": "Which page says so?"}]
+        events, _ = self.post(body, stream=True)
+        self.assertTrue(any(e.get("documents") for e in events))
+        final = self.prompts()[-1]
+        self.assertFalse(final["refused"])
+        self.assertIn('(Attached: "m.pdf")', final["prompt"])
+
 
 
 @unittest.skipUnless(os.name == "posix",
@@ -273,7 +301,6 @@ class ResponseCeilingE2E(unittest.TestCase):
             json.loads(resp.read())
         sent = [json.loads(line) for line in self.log.read_text().splitlines()]
         self.assertEqual(sent[-1]["max_tokens"], CAPACITY)
-
 
 if __name__ == "__main__":
     unittest.main()
